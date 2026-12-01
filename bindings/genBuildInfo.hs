@@ -3,7 +3,7 @@
 -- Generate the cabal info for the given subdirectories, assuming
 -- the existence of appropriate "pkg.info" files.
 
-import System.Directory (createDirectory, doesPathExist)
+import System.Directory (createDirectoryIfMissing, doesPathExist)
 import System.Environment (getArgs, getExecutablePath)
 import System.FilePath ((</>), (<.>))
 import System.IO (hPutStrLn, stderr, hFlush, stdout)
@@ -14,7 +14,7 @@ import System.Process (rawSystem)
 import Data.Monoid ((<>))
 #endif
 
-import Control.Monad (forM_)
+import Control.Monad (forM_, unless)
 
 import qualified Data.Aeson as A
 import qualified Data.ByteString as B
@@ -180,21 +180,28 @@ writeReadme fname info =
   ]
 
 -- | Write a "compat" package re-exporting all symbols from the
--- current pakage.
+-- current package.
 writeCompatPkg :: FilePath -> Text -> ProjectInfo -> IO ()
 writeCompatPkg dir compatPkg info = do
-  alreadyThere <- doesPathExist dir
-  if alreadyThere
-    then return ()
-    else do
-      putStr $ " [+ " <> T.unpack compatPkg <> " ]"
-      hFlush stdout
-      createDirectory dir
-      writeCompatProject (dir </> "cabal.project") compatPkg
-      writeCompatCabal (dir </> T.unpack compatPkg <.> ".cabal") compatPkg info
-      writeCompatSetup (dir </> "Setup.hs") info
-      writeCompatReadme (dir </> "README.md") info
-      writeLicense (dir </> "LICENSE") info
+  putStr $ " [+ " <> T.unpack compatPkg <> " ]"
+  hFlush stdout
+  createDirectoryIfMissing False dir
+  writeCompatProject (dir </> "cabal.project") compatPkg
+  writeCompatCabal (dir </> T.unpack compatPkg <.> ".cabal") compatPkg info
+  writeCompatSetup (dir </> "Setup.hs") info
+  writeCompatReadme (dir </> "README.md") info
+  writeLicense (dir </> "LICENSE") info
+
+genCompatInDir :: FilePath -> IO ()
+genCompatInDir dir = do
+  info <- readGIRInfo (dir </> "pkg.info")
+  case compat info of
+    Nothing -> do
+      hPutStrLn stderr $ dir <> " has no compatibility package"
+      exitFailure
+    Just compatPkg -> do
+      writeCompatPkg (dir </> "compat") compatPkg info
+      putStrLn ""
 
 -- | The .cabal file for the compatibility package.
 writeCompatCabal :: FilePath -> Text -> ProjectInfo -> IO ()
@@ -270,7 +277,10 @@ genBindingsInDir dir = do
   writeReadme (dir </> "README.md") info
   case compat info of
     Nothing -> return ()
-    Just compatPkg -> writeCompatPkg (dir </> "compat") compatPkg info
+    Just compatPkg -> do
+      let compatDir = dir </> "compat"
+      alreadyThere <- doesPathExist compatDir
+      unless alreadyThere $ writeCompatPkg compatDir compatPkg info
   putStrLn " done."
 
 main :: IO ()
@@ -278,8 +288,9 @@ main = do
   args <- getArgs
 
   case args of
-    [] -> do hPutStrLn stderr "usage: genBuildInfo [options] dir1 [dir2 [...]]"
-             exitFailure
+    [] -> usage
+    ["--compat"] -> usage
+    "--compat" : dirs -> forM_ dirs genCompatInDir
     [dir] -> genBindingsInDir dir
     dirs -> forM_ dirs $ \dir -> do
       -- We need to spawn new processes here, since code generation
@@ -290,3 +301,7 @@ main = do
       case exitCode of
         ExitSuccess -> return ()
         ExitFailure err -> error ("Code generation failed: " <> show err)
+  where
+    usage = do
+      hPutStrLn stderr "usage: genBuildInfo [--compat] dir1 [dir2 [...]]"
+      exitFailure
